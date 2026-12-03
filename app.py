@@ -10,7 +10,6 @@ HF_TOKEN   = os.environ.get("HF_TOKEN")
 HF_USER    = os.environ.get("HF_USER")
 HF_TOKEN_2 = os.environ.get("HF_TOKEN_2")
 HF_USER_2  = os.environ.get("HF_USER_2")
-APP_PIN    = os.environ.get("APP_PIN", "").strip()  # Optional: PIN lock lagane ke liye
 PORT       = int(os.environ.get("PORT", 10000))
 
 app = Flask(__name__)
@@ -192,9 +191,6 @@ HTML_PAGE = """
     </header>
 
     <div class="search-box">
-      {% if pin_required %}
-      <input type="password" id="pinInput" placeholder="Enter Access PIN" />
-      {% endif %}
       <div class="row">
         <input type="tel" id="numInput" placeholder="Enter 10-digit mobile number..." maxlength="15" autofocus />
         <button id="searchBtn" onclick="doSearch()">Search</button>
@@ -207,7 +203,6 @@ HTML_PAGE = """
   </div>
 
   <script>
-    const PIN_REQUIRED = {{ 'true' if pin_required else 'false' }};
     const FIELD_LABELS = {
       mobile: "📱 Mobile", name: "👤 Name", fname: "👨 Father's Name",
       id: "🆔 ID", alt: "📞 Alt Number", email: "📧 Email",
@@ -215,11 +210,6 @@ HTML_PAGE = """
     };
 
     const numInput = document.getElementById("numInput");
-    const pinInput = document.getElementById("pinInput");
-    if (pinInput && localStorage.getItem("portal_pin")) {
-      pinInput.value = localStorage.getItem("portal_pin");
-    }
-
     numInput.addEventListener("keypress", (e) => { if (e.key === "Enter") doSearch(); });
 
     function esc(str) {
@@ -259,9 +249,6 @@ HTML_PAGE = """
       const btn = document.getElementById("searchBtn");
 
       if (!raw) return;
-      if (PIN_REQUIRED && pinInput) {
-        localStorage.setItem("portal_pin", pinInput.value);
-      }
 
       btn.disabled = true;
       resultsBox.innerHTML = "";
@@ -272,10 +259,7 @@ HTML_PAGE = """
         const res = await fetch("/api/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            number: raw,
-            pin: pinInput ? pinInput.value : ""
-          })
+          body: JSON.stringify({ number: raw })
         });
         const data = await res.json();
 
@@ -334,14 +318,11 @@ HTML_PAGE = """
 
 @app.route("/")
 def index():
-    return render_template_string(HTML_PAGE, pin_required=bool(APP_PIN))
+    return render_template_string(HTML_PAGE)
 
 @app.route("/api/search", methods=["POST"])
 def api_search():
     data = request.get_json(silent=True) or {}
-    if APP_PIN and str(data.get("pin", "")).strip() != APP_PIN:
-        return jsonify({"error": "Galat Access PIN!"}), 401
-
     clean_num = clean_number(data.get("number", ""))
     if not clean_num:
         return jsonify({"error": "Sahi 10-digit mobile number dalein."}), 400

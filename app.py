@@ -2,7 +2,7 @@ import os
 import re
 import time
 from functools import lru_cache
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, render_template_string
 import duckdb
 
 # --- CONFIG (Render Environment Variables) ---
@@ -14,11 +14,12 @@ PORT       = int(os.environ.get("PORT", 10000))
 
 app = Flask(__name__)
 
-# --- DUCKDB SETUP (Memory-Safe for Render + 2 HF Accounts) ---
+# --- DUCKDB SETUP (Render 512MB RAM Safe + 2 HF Accounts) ---
 con = duckdb.connect()
 con.execute("INSTALL httpfs; LOAD httpfs;")
-con.execute("SET memory_limit='350MB';")
-con.execute("SET threads=2;")
+con.execute("SET memory_limit='280MB';")
+con.execute("SET threads=1;")
+con.execute("SET preserve_insertion_order=false;")
 
 if HF_TOKEN and HF_USER:
     con.execute(f"""
@@ -38,6 +39,17 @@ if HF_TOKEN_2 and HF_USER_2:
         );
     """)
 
+FIELD_LABELS = {
+    "mobile": "📱 Mobile",
+    "name": "👤 Name",
+    "fname": "👨 Father's Name",
+    "id": "🆔 ID",
+    "alt": "📞 Alt Number",
+    "email": "📧 Email",
+    "circle": "📍 Circle",
+    "address": "🏠 Address",
+}
+
 def clean_number(text: str):
     digits = re.sub(r"[^0-9]", "", text or "")
     if len(digits) == 12 and digits.startswith("91"):
@@ -46,10 +58,17 @@ def clean_number(text: str):
         return digits
     return None
 
-def format_record(row_dict: dict) -> dict:
-    cleaned = {}
-    for k, v in row_dict.items():
-        if k in ("_id", "p3", "prefix") or v is None:
+def format_record(row_dict: dict) -> list:
+    ordered = []
+    seen = set()
+    keys = [k for k in FIELD_LABELS if k in row_dict] + [k for k in row_dict if k not in FIELD_LABELS]
+
+    for k in keys:
+        if k in seen or k in ("_id", "p3", "prefix"):
+            continue
+        seen.add(k)
+        v = row_dict.get(k)
+        if v is None:
             continue
         s = str(v).strip()
         if s in ("", "None", "nan", "NaN", "NULL", "null"):
@@ -57,8 +76,9 @@ def format_record(row_dict: dict) -> dict:
         if k.lower() in ("address", "circle"):
             s = re.sub(r"!+", ", ", s)
             s = re.sub(r"\s*,\s*", ", ", s).strip(", ")
-        cleaned[k] = s
-    return cleaned
+        label = FIELD_LABELS.get(k, k.capitalize())
+        ordered.append((label, s))
+    return ordered
 
 @lru_cache(maxsize=2000)
 def search_mobile(clean_num: str):
@@ -86,7 +106,7 @@ def search_mobile(clean_num: str):
             rows = cur.fetchall()
             if rows:
                 return tuple(
-                    tuple(format_record(dict(zip(cols, r))).items())
+                    tuple(format_record(dict(zip(cols, r))))
                     for r in rows
                 )
             last_error = None
@@ -96,7 +116,7 @@ def search_mobile(clean_num: str):
 
     if last_error:
         if "401" in last_error or "403" in last_error:
-            raise RuntimeError(f"HF Token invalid/expired hai ({owner}) — Render Environment check karein.")
+            raise RuntimeError(f"HF Token invalid/expired hai ({owner}) — Render Environment update karein.")
         if "404" in last_error:
             raise RuntimeError(f"File {p3}.parquet ({owner}/db-{d}0s) mein nahi mili.")
     return ()
@@ -107,7 +127,7 @@ HTML_PAGE = """
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mobile Number Lookup</title>
+  <title>Number Lookup Portal</title>
   <style>
     :root {
       --bg: #0b0f19;
@@ -116,71 +136,62 @@ HTML_PAGE = """
       --text: #f1f5f9;
       --muted: #94a3b8;
       --accent: #3b82f6;
-      --accent-hover: #2563eb;
-      --green: #10b981;
       --red: #ef4444;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body { background: var(--bg); color: var(--text); min-height: 100vh; padding: 20px 14px 50px; }
     .container { max-width: 640px; margin: 0 auto; }
-    header { text-align: center; margin-bottom: 22px; }
-    header h1 { font-size: 1.55rem; font-weight: 700; letter-spacing: -0.02em; }
-    header p { color: var(--muted); font-size: 0.88rem; margin-top: 4px; }
+    header { text-align: center; margin-bottom: 20px; }
+    header h1 { font-size: 1.5rem; font-weight: 700; }
+    header p { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 
     .search-box {
       background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-      padding: 14px; display: flex; flex-direction: column; gap: 10px;
-      box-shadow: 0 10px 25px rgba(0,0,0,0.35);
+      padding: 14px; box-shadow: 0 10px 25px rgba(0,0,0,0.35);
     }
     .row { display: flex; gap: 8px; }
     input {
       flex: 1; background: #0b0f19; border: 1px solid var(--border); color: var(--text);
-      padding: 13px 14px; border-radius: 10px; font-size: 1.05rem; outline: none;
+      padding: 13px 14px; border-radius: 10px; font-size: 1.05rem; outline: none; min-width: 0;
     }
     input:focus { border-color: var(--accent); }
     button {
       background: var(--accent); color: #fff; border: none; border-radius: 10px;
-      padding: 0 20px; font-size: 1rem; font-weight: 600; cursor: pointer; transition: 0.15s;
+      padding: 0 20px; font-size: 1rem; font-weight: 600; cursor: pointer; flex-shrink: 0;
     }
-    button:hover { background: var(--accent-hover); }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
 
-    .recent { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-    .chip {
-      background: var(--card); border: 1px solid var(--border); color: var(--muted);
-      padding: 5px 10px; border-radius: 999px; font-size: 0.8rem; cursor: pointer;
+    .status { margin-top: 16px; font-size: 0.92rem; color: var(--muted); text-align: center; }
+    .status.error {
+      color: var(--red); background: rgba(239,68,68,0.1); padding: 12px;
+      border-radius: 10px; border: 1px solid rgba(239,68,68,0.3);
     }
-    .chip:hover { color: var(--text); border-color: var(--accent); }
-
-    .status { margin-top: 18px; font-size: 0.92rem; color: var(--muted); text-align: center; }
-    .status.error { color: var(--red); background: rgba(239,68,68,0.1); padding: 12px; border-radius: 10px; border: 1px solid rgba(239,68,68,0.3); }
 
     .results { margin-top: 16px; display: flex; flex-direction: column; gap: 14px; }
     .card {
-      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-      padding: 16px; animation: fadeIn 0.2s ease;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
     }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
     .card-head {
       display: flex; justify-content: space-between; align-items: center;
       padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
     }
-    .badge { background: rgba(59,130,246,0.15); color: #60a5fa; font-size: 0.78rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; }
+    .badge {
+      background: rgba(59,130,246,0.15); color: #60a5fa; font-size: 0.78rem;
+      font-weight: 600; padding: 3px 9px; border-radius: 6px;
+    }
     .copy-all {
       background: #1e293b; color: var(--text); font-size: 0.78rem; padding: 6px 10px; border-radius: 7px;
     }
     .field {
       display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
-      padding: 7px 0; border-bottom: 1px dashed rgba(35,47,70,0.6);
+      padding: 8px 0; border-bottom: 1px dashed rgba(35,47,70,0.6);
     }
     .field:last-child { border-bottom: none; }
-    .label { color: var(--muted); font-size: 0.82rem; min-width: 105px; text-transform: capitalize; }
+    .label { color: var(--muted); font-size: 0.82rem; min-width: 105px; }
     .val { font-size: 0.92rem; word-break: break-word; flex: 1; text-align: right; }
     .copy-btn {
       background: transparent; border: 1px solid var(--border); color: var(--muted);
-      font-size: 0.72rem; padding: 3px 7px; border-radius: 6px; flex-shrink: 0;
+      font-size: 0.72rem; padding: 3px 7px; border-radius: 6px;
     }
-    .copy-btn:hover { color: var(--text); border-color: var(--accent); background: transparent; }
   </style>
 </head>
 <body>
@@ -190,155 +201,99 @@ HTML_PAGE = """
       <p>Fast DuckDB + Hugging Face Search (Series 10s – 90s)</p>
     </header>
 
-    <div class="search-box">
+    <form class="search-box" method="POST" action="/" onsubmit="showLoading()">
       <div class="row">
-        <input type="tel" id="numInput" placeholder="Enter 10-digit mobile number..." maxlength="15" autofocus />
-        <button id="searchBtn" onclick="doSearch()">Search</button>
+        <input type="tel" name="number" value="{{ raw_input }}" placeholder="Enter 10-digit mobile number..." maxlength="15" required />
+        <button type="submit" id="searchBtn">Search</button>
       </div>
-    </div>
+    </form>
 
-    <div class="recent" id="recentBox"></div>
-    <div class="status" id="statusBox"></div>
-    <div class="results" id="resultsBox"></div>
+    {% if error %}
+      <div class="status error">⚠️ {{ error }}</div>
+    {% elif searched %}
+      {% if records %}
+        <div class="status">✅ {{ records|length }} record(s) found for <b>{{ clean_num }}</b> in {{ elapsed }}s</div>
+        <div class="results">
+          {% for rec in records %}
+            <div class="card">
+              <div class="card-head">
+                <span class="badge">Record #{{ loop.index }}</span>
+                <button type="button" class="copy-all" data-copy="{{ rec.full_text }}" onclick="copyVal(this)">📋 Copy All</button>
+              </div>
+              {% for label, val in rec.fields %}
+                <div class="field">
+                  <span class="label">{{ label }}</span>
+                  <span class="val">{{ val }}</span>
+                  <button type="button" class="copy-btn" data-copy="{{ val }}" onclick="copyVal(this)">Copy</button>
+                </div>
+              {% endfor %}
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="status">❌ <b>{{ clean_num }}</b> ka koi record nahi mila ({{ elapsed }}s).</div>
+      {% endif %}
+    {% endif %}
   </div>
 
   <script>
-    const FIELD_LABELS = {
-      mobile: "📱 Mobile", name: "👤 Name", fname: "👨 Father's Name",
-      id: "🆔 ID", alt: "📞 Alt Number", email: "📧 Email",
-      circle: "📍 Circle", address: "🏠 Address"
-    };
-
-    const numInput = document.getElementById("numInput");
-    numInput.addEventListener("keypress", (e) => { if (e.key === "Enter") doSearch(); });
-
-    function esc(str) {
-      return String(str).replace(/[&<>"']/g, m => ({'&':'&','<':'<','>':'>','"':'"',"'":'''}[m]));
-    }
-
-    function copyText(text, btn) {
-      navigator.clipboard.writeText(text);
-      const old = btn.innerText;
-      btn.innerText = "Copied!";
-      btn.style.color = "#10b981";
-      setTimeout(() => { btn.innerText = old; btn.style.color = ""; }, 1200);
-    }
-
-    function saveRecent(num) {
-      let list = JSON.parse(localStorage.getItem("recent_nums") || "[]");
-      list = [num, ...list.filter(x => x !== num)].slice(0, 8);
-      localStorage.setItem("recent_nums", JSON.stringify(list));
-      renderRecent();
-    }
-
-    function renderRecent() {
-      const list = JSON.parse(localStorage.getItem("recent_nums") || "[]");
-      document.getElementById("recentBox").innerHTML = list
-        .map(n => `<span class="chip" onclick="quickSearch('${n}')">${n}</span>`).join("");
-    }
-
-    function quickSearch(n) {
-      numInput.value = n;
-      doSearch();
-    }
-
-    async function doSearch() {
-      const raw = numInput.value.trim();
-      const statusBox = document.getElementById("statusBox");
-      const resultsBox = document.getElementById("resultsBox");
-      const btn = document.getElementById("searchBtn");
-
-      if (!raw) return;
-
-      btn.disabled = true;
-      resultsBox.innerHTML = "";
-      statusBox.className = "status";
-      statusBox.innerText = "⏳ Searching database...";
-
-      try {
-        const res = await fetch("/api/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ number: raw })
-        });
-        const data = await res.json();
-
-        if (!res.ok || data.error) {
-          statusBox.className = "status error";
-          statusBox.innerText = "⚠️ " + (data.error || "Search failed");
-          return;
-        }
-
-        saveRecent(data.number);
-        if (!data.records || data.records.length === 0) {
-          statusBox.innerText = `❌ ${data.number} ka koi record nahi mila (${data.elapsed}s).`;
-          return;
-        }
-
-        statusBox.innerText = `✅ ${data.records.length} record(s) found for ${data.number} in ${data.elapsed}s`;
-
-        data.records.forEach((rec, i) => {
-          const orderedKeys = [
-            ...Object.keys(FIELD_LABELS).filter(k => k in rec),
-            ...Object.keys(rec).filter(k => !(k in FIELD_LABELS))
-          ];
-          const fullText = orderedKeys.map(k => `${FIELD_LABELS[k] || k}: ${rec[k]}`).join("\\n");
-
-          let rowsHtml = orderedKeys.map(k => `
-            <div class="field">
-              <span class="label">${esc(FIELD_LABELS[k] || k)}</span>
-              <span class="val">${esc(rec[k])}</span>
-              <button class="copy-btn" onclick='copyText(${JSON.stringify(rec[k])}, this)'>Copy</button>
-            </div>
-          `).join("");
-
-          resultsBox.innerHTML += `
-            <div class="card">
-              <div class="card-head">
-                <span class="badge">Record #${i + 1}</span>
-                <button class="copy-all" onclick='copyText(${JSON.stringify(fullText)}, this)'>📋 Copy All</button>
-              </div>
-              ${rowsHtml}
-            </div>
-          `;
-        });
-      } catch (err) {
-        statusBox.className = "status error";
-        statusBox.innerText = "⚠️ Network error: " + err.message;
-      } finally {
-        btn.disabled = false;
+    function showLoading() {
+      var btn = document.getElementById("searchBtn");
+      if (btn) {
+        btn.innerText = "Searching...";
+        btn.style.opacity = "0.7";
       }
     }
-
-    renderRecent();
+    function copyVal(btn) {
+      var text = btn.getAttribute("data-copy");
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text);
+      }
+      var old = btn.innerText;
+      btn.innerText = "Copied!";
+      setTimeout(function() { btn.innerText = old; }, 1200);
+    }
   </script>
 </body>
 </html>
 """
 
-@app.route("/")
+@app.route("/", methods=["GET", "POST"])
 def index():
-    return render_template_string(HTML_PAGE)
+    raw_input = ""
+    clean_num = ""
+    records = []
+    elapsed = 0
+    error = None
+    searched = False
 
-@app.route("/api/search", methods=["POST"])
-def api_search():
-    data = request.get_json(silent=True) or {}
-    clean_num = clean_number(data.get("number", ""))
-    if not clean_num:
-        return jsonify({"error": "Sahi 10-digit mobile number dalein."}), 400
+    if request.method == "POST":
+        raw_input = (request.form.get("number") or "").strip()
+        clean_num = clean_number(raw_input)
+        if not clean_num:
+            error = "Sahi 10-digit mobile number dalein."
+        else:
+            searched = True
+            t0 = time.time()
+            try:
+                raw_records = search_mobile(clean_num)
+                elapsed = round(time.time() - t0, 2)
+                for r in raw_records:
+                    fields = list(r)
+                    full_text = "\n".join(f"{lbl}: {val}" for lbl, val in fields)
+                    records.append({"fields": fields, "full_text": full_text})
+            except Exception as e:
+                error = str(e)
 
-    t0 = time.time()
-    try:
-        raw_records = search_mobile(clean_num)
-        elapsed = round(time.time() - t0, 2)
-        records = [dict(r) for r in raw_records]
-        return jsonify({
-            "number": clean_num,
-            "elapsed": elapsed,
-            "records": records
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    return render_template_string(
+        HTML_PAGE,
+        raw_input=raw_input,
+        clean_num=clean_num,
+        records=records,
+        elapsed=elapsed,
+        error=error,
+        searched=searched,
+    )
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=PORT)

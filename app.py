@@ -89,7 +89,7 @@ def search_mobile(clean_num: str):
     is_acc2 = d in ("1", "2", "3", "4", "5", "9")
     owner   = HF_USER_2 if is_acc2 else HF_USER
     if not owner:
-        raise RuntimeError(f"Render Environment mein {'HF_USER_2' if is_acc2 else 'HF_USER'} set nahi hai.")
+        return ()
 
     repo = f"hf://datasets/{owner}/db-{d}0s"
     last_error = None
@@ -114,11 +114,9 @@ def search_mobile(clean_num: str):
             last_error = str(e)
             continue
 
-    if last_error:
-        if "401" in last_error or "403" in last_error:
-            raise RuntimeError(f"HF Token invalid/expired hai ({owner}) — Render Environment update karein.")
-        if "404" in last_error:
-            raise RuntimeError(f"File {p3}.parquet ({owner}/db-{d}0s) mein nahi mili.")
+    if last_error and ("401" in last_error or "403" in last_error):
+        raise RuntimeError("Service temporarily unavailable (Auth error).")
+
     return ()
 
 HTML_PAGE = """
@@ -127,7 +125,7 @@ HTML_PAGE = """
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Number Lookup Portal</title>
+  <title>Abdul Info Web</title>
   <style>
     :root {
       --bg: #0b0f19;
@@ -142,7 +140,7 @@ HTML_PAGE = """
     body { background: var(--bg); color: var(--text); min-height: 100vh; padding: 20px 14px 50px; }
     .container { max-width: 640px; margin: 0 auto; }
     header { text-align: center; margin-bottom: 20px; }
-    header h1 { font-size: 1.5rem; font-weight: 700; }
+    header h1 { font-size: 1.6rem; font-weight: 700; }
     header p { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 
     .search-box {
@@ -160,7 +158,7 @@ HTML_PAGE = """
       padding: 0 20px; font-size: 1rem; font-weight: 600; cursor: pointer; flex-shrink: 0;
     }
 
-    .status { margin-top: 16px; font-size: 0.92rem; color: var(--muted); text-align: center; }
+    .status { margin-top: 16px; font-size: 0.94rem; color: var(--muted); text-align: center; }
     .status.error {
       color: var(--red); background: rgba(239,68,68,0.1); padding: 12px;
       border-radius: 10px; border: 1px solid rgba(239,68,68,0.3);
@@ -197,8 +195,8 @@ HTML_PAGE = """
 <body>
   <div class="container">
     <header>
-      <h1>🔍 Number Lookup Portal</h1>
-      <p>Fast DuckDB + Hugging Face Search (Series 10s – 90s)</p>
+      <h1>🔍 Abdul Info Web</h1>
+      <p>Fast Mobile Number Search Portal</p>
     </header>
 
     <form class="search-box" method="POST" action="/" onsubmit="showLoading()">
@@ -212,7 +210,7 @@ HTML_PAGE = """
       <div class="status error">⚠️ {{ error }}</div>
     {% elif searched %}
       {% if records %}
-        <div class="status">✅ {{ records|length }} record(s) found for <b>{{ clean_num }}</b> in {{ elapsed }}s</div>
+        <div class="status">✅ {{ records|length }} record(s) found for <b>{{ clean_num }}</b> ({{ elapsed }}s)</div>
         <div class="results">
           {% for rec in records %}
             <div class="card">
@@ -231,7 +229,7 @@ HTML_PAGE = """
           {% endfor %}
         </div>
       {% else %}
-        <div class="status">❌ <b>{{ clean_num }}</b> ka koi record nahi mila ({{ elapsed }}s).</div>
+        <div class="status">❌ No record found for <b>{{ clean_num }}</b> ({{ elapsed }}s)</div>
       {% endif %}
     {% endif %}
   </div>
@@ -271,7 +269,7 @@ def index():
         raw_input = (request.form.get("number") or "").strip()
         clean_num = clean_number(raw_input)
         if not clean_num:
-            error = "Sahi 10-digit mobile number dalein."
+            error = "Please enter a valid 10-digit mobile number."
         else:
             searched = True
             t0 = time.time()

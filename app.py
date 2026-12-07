@@ -135,7 +135,7 @@ HTML_PAGE = """
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Abdul Info Web</title>
+  <title>Abdul hacking world 🌍</title>
   <style>
     :root {
       --bg: #0b0f19;

@@ -39,6 +39,8 @@ FIELD_LABELS = {
     "address": "🏠 Address",
 }
 
+SCHEMA_COLS = ["mobile", "name", "fname", "id", "alt", "email", "circle", "address"]
+
 def clean_number(text: str):
     digits = re.sub(r"[^0-9]", "", text or "")
     if len(digits) == 12 and digits.startswith("91"):
@@ -115,7 +117,7 @@ def search_mobile(clean_num: str):
     repo = f"hf://datasets/{owner}/db-{d}0s"
     last_error = None
 
-    for prefix in (p3, p2):
+    for prefix in ("custom", p3, p2):
         url = f"{repo}/{prefix}.parquet"
         try:
             cols, rows = query_parquet_low_ram(url, owner, token, clean_num)
@@ -137,7 +139,6 @@ def search_mobile(clean_num: str):
 def add_record_to_hf(record: dict):
     m = record["mobile"]
     d = m[0]
-    p3 = m[:3]
 
     is_acc2 = d in ("1", "2", "3", "4", "5", "9")
     owner   = HF_USER_2 if is_acc2 else HF_USER
@@ -146,18 +147,16 @@ def add_record_to_hf(record: dict):
         raise RuntimeError("Hugging Face credentials Render Environment mein set nahi hain.")
 
     repo_id  = f"{owner}/db-{d}0s"
-    out_name = f"{p3}.parquet"
+    out_name = "custom.parquet"
     work_dir = "/tmp/duck_add"
 
     with write_lock:
         shutil.rmtree(work_dir, ignore_errors=True)
-        os.makedirs(f"{work_dir}/spill", exist_ok=True)
+        os.makedirs(work_dir, exist_ok=True)
         local_con = duckdb.connect(":memory:")
         try:
-            local_con.execute("SET memory_limit='140MB';")
-            local_con.execute(f"SET temp_directory='{work_dir}/spill';")
+            local_con.execute("SET memory_limit='120MB';")
             local_con.execute("SET threads=1;")
-            local_con.execute("SET preserve_insertion_order=false;")
 
             api = HfApi(token=token)
             api.create_repo(repo_id=repo_id, repo_type="dataset", private=True, exist_ok=True)
@@ -165,10 +164,9 @@ def add_record_to_hf(record: dict):
             new_pq    = f"{work_dir}/new.parquet"
             merged_pq = f"{work_dir}/merged.parquet"
 
-            cols = list(record.keys())
-            vals = [str(record[c]) for c in cols]
-            col_defs = ", ".join(f"{c} VARCHAR" for c in cols)
-            placeholders = ", ".join("?" for _ in cols)
+            vals = [str(record.get(c, "")) for c in SCHEMA_COLS]
+            col_defs = ", ".join(f"{c} VARCHAR" for c in SCHEMA_COLS)
+            placeholders = ", ".join("?" for _ in SCHEMA_COLS)
 
             local_con.execute(f"CREATE TABLE new_rec ({col_defs});")
             local_con.execute(f"INSERT INTO new_rec VALUES ({placeholders});", vals)
@@ -184,20 +182,11 @@ def add_record_to_hf(record: dict):
                 )
                 local_con.execute(f"""
                     COPY (
-                        SELECT * REPLACE (
-                            regexp_replace(split_part(CAST(mobile AS VARCHAR), '.', 1), '[^0-9]', '', 'g') AS mobile
-                        )
-                        FROM read_parquet(['{old_pq}', '{new_pq}'], union_by_name=true)
-                        ORDER BY mobile
-                    ) TO '{merged_pq}' (FORMAT PARQUET, COMPRESSION 'SNAPPY', ROW_GROUP_SIZE 50000);
+                        SELECT * FROM read_parquet(['{old_pq}', '{new_pq}'], union_by_name=true)
+                    ) TO '{merged_pq}' (FORMAT PARQUET, COMPRESSION 'SNAPPY');
                 """)
             else:
-                local_con.execute(f"""
-                    COPY (
-                        SELECT * FROM read_parquet('{new_pq}')
-                        ORDER BY mobile
-                    ) TO '{merged_pq}' (FORMAT PARQUET, COMPRESSION 'SNAPPY', ROW_GROUP_SIZE 50000);
-                """)
+                merged_pq = new_pq
 
             api.upload_file(
                 path_or_fileobj=merged_pq,

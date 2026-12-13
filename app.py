@@ -1,7 +1,6 @@
 import os
 import re
 import gc
-import json
 import time
 import shutil
 import threading
@@ -163,18 +162,17 @@ def add_record_to_hf(record: dict):
             api = HfApi(token=token)
             api.create_repo(repo_id=repo_id, repo_type="dataset", private=True, exist_ok=True)
 
-            json_path = f"{work_dir}/new.json"
             new_pq    = f"{work_dir}/new.parquet"
             merged_pq = f"{work_dir}/merged.parquet"
 
-            with open(json_path, "w", encoding="utf-8") as f:
-                json.dump([record], f, ensure_ascii=False)
+            cols = list(record.keys())
+            vals = [str(record[c]) for c in cols]
+            col_defs = ", ".join(f"{c} VARCHAR" for c in cols)
+            placeholders = ", ".join("?" for _ in cols)
 
-            local_con.execute(f"""
-                COPY (
-                    SELECT * FROM read_json_auto('{json_path}', all_varchar=true)
-                ) TO '{new_pq}' (FORMAT PARQUET, COMPRESSION 'SNAPPY');
-            """)
+            local_con.execute(f"CREATE TABLE new_rec ({col_defs});")
+            local_con.execute(f"INSERT INTO new_rec VALUES ({placeholders});", vals)
+            local_con.execute(f"COPY new_rec TO '{new_pq}' (FORMAT PARQUET, COMPRESSION 'SNAPPY');")
 
             if api.file_exists(repo_id=repo_id, filename=out_name, repo_type="dataset"):
                 old_pq = hf_hub_download(
